@@ -118,12 +118,14 @@ RUN curl -fsSL https://bun.sh/install | bash -s "bun-v${BUN_VERSION}" \
  && mv /root/.bun/bin/bun /usr/local/bin/bun \
  && rm -rf /root/.bun
 
-FROM runtime-toolchain AS runtime-clients
-
-# OpenCode (npm global) + Claude Code (official native installer) + Codex CLI.
+FROM runtime-toolchain AS runtime-npm-clients
 RUN npm install -g opencode-ai @openai/codex@0.142.5 \
- && curl -fsSL https://claude.ai/install.sh | bash \
- && cp /root/.local/bin/claude /usr/local/bin/claude \
+ && npm cache clean --force
+
+FROM runtime-npm-clients AS runtime-clients
+# Move the installed native executable out of root's private version directory.
+RUN curl -fsSL https://claude.ai/install.sh | bash \
+ && mv "$(readlink -f /root/.local/bin/claude)" /usr/local/bin/claude \
  && chmod 755 /usr/local/bin/claude
 
 FROM runtime-clients AS runtime
