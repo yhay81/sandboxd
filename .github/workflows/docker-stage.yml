@@ -1,0 +1,30 @@
+name: Build a sandbox Docker stage
+
+on:
+  workflow_call:
+    inputs:
+      target:
+        required: true
+        type: string
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    env:
+      DOCKER_BUILD_RECORD_UPLOAD: "false"
+      DOCKER_BUILD_SUMMARY: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          builder: default
+          context: .
+          file: image/Dockerfile
+          target: ${{ inputs.target }}
+          outputs: type=cacheonly
+          cache-from: |
+            type=gha,scope=sandboxd-runtime-os
+            type=gha,scope=sandboxd-runtime-toolchain
+            type=gha,scope=sandboxd-${{ inputs.target }}
+          cache-to: type=gha,mode=min,scope=sandboxd-${{ inputs.target }},compression=zstd,compression-level=1
