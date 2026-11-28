@@ -57,8 +57,12 @@ RUN cd control-plane && go mod download
 COPY control-plane/ ./control-plane/
 RUN cd control-plane && CGO_ENABLED=0 go build -trimpath -o /runtimed ./cmd/runtimed
 
+# Keep only the built binary when moving it between Docker builders.
+FROM scratch AS runtimed-artifact
+COPY --from=runtimed-builder /runtimed /runtimed
+
 # --- Stage 2: the sandbox base image ---------------------------------
-FROM debian:stable-slim AS runtime-toolchain
+FROM debian:stable-slim AS runtime-os
 
 ARG NODE_VERSION=22.x
 # pnpm 10.x: supports catalog-only `pnpm-workspace.yaml` (no `packages:` key) used by
@@ -92,6 +96,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       build-essential python3 python3-venv python3-setuptools \
       tini \
  && apt-get clean && rm -rf /var/lib/apt/lists/* /var/cache/apt /var/log/apt
+
+FROM runtime-os AS runtime-toolchain
 
 # Node LTS from NodeSource.
 RUN curl -fsSL https://deb.nodesource.com/setup_${NODE_VERSION%.x}.x | bash - \
@@ -166,7 +172,7 @@ ENV NPM_CONFIG_REGISTRY=https://registry.npmjs.org/ \
 
 # runtimed — the in-sandbox supervisor, compiled in stage 1. It becomes
 # the container's main process below.
-COPY --from=runtimed-builder /runtimed /usr/local/bin/runtimed
+COPY --from=runtimed-artifact /runtimed /usr/local/bin/runtimed
 
 USER sandbox
 WORKDIR /home/sandbox/workspace
