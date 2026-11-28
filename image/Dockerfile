@@ -50,15 +50,19 @@
 # CGO disabled -> a static binary that runs in the slim base with no
 # extra runtime deps. Build context is the repo ROOT (see install.sh
 # / docker-compose), so the control-plane source is at ./control-plane.
-FROM golang:1.22-bookworm AS runtimed-builder
+FROM golang:1.25-bookworm AS runtimed-builder
 WORKDIR /src
 COPY control-plane/go.mod control-plane/go.sum ./control-plane/
 RUN cd control-plane && go mod download
 COPY control-plane/ ./control-plane/
 RUN cd control-plane && CGO_ENABLED=0 go build -trimpath -o /runtimed ./cmd/runtimed
 
+# Keep only the built binary when moving it between Docker builders.
+FROM scratch AS runtimed-artifact
+COPY --from=runtimed-builder /runtimed /runtimed
+
 # --- Stage 2: the sandbox base image ---------------------------------
-FROM debian:stable-slim
+FROM debian:stable-slim AS runtime-os
 
 ARG NODE_VERSION=22.x
 # pnpm 10.x: supports catalog-only `pnpm-workspace.yaml` (no `packages:` key) used by
@@ -93,6 +97,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       tini \
  && apt-get clean && rm -rf /var/lib/apt/lists/* /var/cache/apt /var/log/apt
 
+FROM runtime-os AS runtime-toolchain
+
 # Node LTS from NodeSource.
 RUN curl -fsSL https://deb.nodesource.com/setup_${NODE_VERSION%.x}.x | bash - \
  && apt-get install -y --no-install-recommends nodejs \
@@ -112,8 +118,11 @@ RUN curl -fsSL https://bun.sh/install | bash -s "bun-v${BUN_VERSION}" \
  && mv /root/.bun/bin/bun /usr/local/bin/bun \
  && rm -rf /root/.bun
 
+FROM runtime-toolchain AS runtime
+
 # OpenCode (npm global) + Claude Code (official native installer) + Codex CLI.
 RUN npm install -g opencode-ai @openai/codex@0.142.5 \
+ && npm cache clean --force \
  && curl -fsSL https://claude.ai/install.sh | bash \
  && cp /root/.local/bin/claude /usr/local/bin/claude \
  && chmod 755 /usr/local/bin/claude
@@ -162,7 +171,7 @@ ENV NPM_CONFIG_REGISTRY=https://registry.npmjs.org/ \
 
 # runtimed — the in-sandbox supervisor, compiled in stage 1. It becomes
 # the container's main process below.
-COPY --from=runtimed-builder /runtimed /usr/local/bin/runtimed
+COPY --from=runtimed-artifact /runtimed /usr/local/bin/runtimed
 
 USER sandbox
 WORKDIR /home/sandbox/workspace

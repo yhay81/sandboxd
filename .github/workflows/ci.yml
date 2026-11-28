@@ -3,8 +3,66 @@ name: ci
 on:
   pull_request:
 
+env:
+  DOCKER_BUILD_RECORD_UPLOAD: "false"
+  DOCKER_BUILD_SUMMARY: "false"
+
 jobs:
+  go-dependencies:
+    name: Prepare native Go dependencies
+    timeout-minutes: 1
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: control-plane/go.mod
+          cache: false
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        id: dependencies
+        with:
+          key: sandboxd-go-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('control-plane/go.mod', 'control-plane/go.sum') }}
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+      - name: Compile native SQLite dependency
+        if: steps.dependencies.outputs.cache-hit != 'true'
+        working-directory: control-plane
+        run: go build github.com/mattn/go-sqlite3
+
+  go-build:
+    needs: go-dependencies
+    name: Build control plane and E2E binary
+    timeout-minutes: 1
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: control-plane
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: control-plane/go.mod
+          cache-dependency-path: control-plane/go.sum
+        id: go
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        if: steps.go.outputs.cache-hit != 'true'
+        with:
+          key: sandboxd-go-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('control-plane/go.mod', 'control-plane/go.sum') }}
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+      - run: go build ./...
+      - run: go build -o "$RUNNER_TEMP/sandboxd" ./cmd/sandboxd
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: sandboxd
+          path: ${{ runner.temp }}/sandboxd
+          if-no-files-found: error
+          retention-days: 1
+
   go:
+    needs: go-build
     timeout-minutes: 1
     runs-on: ubuntu-latest
     defaults:
@@ -16,6 +74,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: control-plane/go.mod
+          cache-dependency-path: control-plane/go.sum
 
       - name: gofmt
         run: |
@@ -30,36 +89,57 @@ jobs:
       - name: vet
         run: go vet ./...
 
-      - name: build
-        run: go build ./...
-
       - name: test
         run: go test ./...
+
+  image-layers:
+    name: Build ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [runtimed-artifact, runtime-os]
+    uses: ./.github/workflows/docker-stage.yml
+    with:
+      target: ${{ matrix.target }}
+
+  image-toolchain:
+    needs: image-layers
+    uses: ./.github/workflows/docker-stage.yml
+    with:
+      target: runtime-toolchain
 
   # End-to-end: build the base image + sandboxd and drive the real
   # create -> seed -> install -> serve -> wake lifecycle on Docker. Also
   # smoke-tests the image (agent CLIs + default template on PATH), so a
   # change that drops OpenCode or the react-standard template fails here.
   e2e:
+    needs: [go-build, image-toolchain]
     timeout-minutes: 1
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-go@v5
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          go-version-file: control-plane/go.mod
-
-      - name: build sandboxd
-        run: cd control-plane && go build -o /tmp/sandboxd ./cmd/sandboxd
+          name: sandboxd
+          path: ${{ runner.temp }}/sandboxd-bin
+      - run: chmod +x "$RUNNER_TEMP/sandboxd-bin/sandboxd"
 
       - name: build base image
-        run: docker build -f image/Dockerfile -t sandboxed-base:ci .
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          builder: default
+          context: .
+          file: image/Dockerfile
+          tags: sandboxed-base:ci
+          cache-from: |
+            type=gha,scope=sandboxd-runtimed-artifact
+            type=gha,scope=sandboxd-runtime-toolchain
 
       - name: e2e
         env:
           SANDBOXD_IMAGE: sandboxed-base:ci
-          SANDBOXD_BIN: /tmp/sandboxd
+          SANDBOXD_BIN: ${{ runner.temp }}/sandboxd-bin/sandboxd
         run: bash scripts/e2e.sh
 
   # Console is a /v1 client: typecheck, unit-test, and build it directly (not
