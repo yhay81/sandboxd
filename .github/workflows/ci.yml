@@ -3,8 +3,35 @@ name: ci
 on:
   pull_request:
 
+env:
+  DOCKER_BUILD_RECORD_UPLOAD: "false"
+  DOCKER_BUILD_SUMMARY: "false"
+
 jobs:
+  go-dependencies:
+    name: Prepare native Go dependencies
+    timeout-minutes: 1
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: control-plane/go.mod
+          cache: false
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        id: dependencies
+        with:
+          key: sandboxd-go-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('control-plane/go.mod', 'control-plane/go.sum') }}
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+      - name: Compile native SQLite dependency
+        if: steps.dependencies.outputs.cache-hit != 'true'
+        working-directory: control-plane
+        run: go build github.com/mattn/go-sqlite3
+
   go-build:
+    needs: go-dependencies
     name: Build control plane and E2E binary
     timeout-minutes: 1
     runs-on: ubuntu-latest
@@ -17,6 +44,14 @@ jobs:
         with:
           go-version-file: control-plane/go.mod
           cache-dependency-path: control-plane/go.sum
+        id: go
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        if: steps.go.outputs.cache-hit != 'true'
+        with:
+          key: sandboxd-go-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('control-plane/go.mod', 'control-plane/go.sum') }}
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
       - run: go build ./...
       - run: go build -o "$RUNNER_TEMP/sandboxd" ./cmd/sandboxd
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -57,12 +92,49 @@ jobs:
       - name: test
         run: go test ./...
 
+  image-layers:
+    name: Build Docker stage ${{ matrix.target }}
+    timeout-minutes: 1
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [runtimed-builder, runtime-toolchain]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: image/Dockerfile
+          target: ${{ matrix.target }}
+          cache-from: type=gha,scope=sandboxd-${{ matrix.target }}
+          cache-to: type=gha,mode=min,scope=sandboxd-${{ matrix.target }},compression=zstd,compression-level=1
+
+  image-clients:
+    name: Build Docker CLI layer
+    needs: image-layers
+    timeout-minutes: 1
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: image/Dockerfile
+          target: runtime-clients
+          cache-from: |
+            type=gha,scope=sandboxd-runtime-toolchain
+            type=gha,scope=sandboxd-runtime-clients
+          cache-to: type=gha,mode=min,scope=sandboxd-runtime-clients,compression=zstd,compression-level=1
+
   # End-to-end: build the base image + sandboxd and drive the real
   # create -> seed -> install -> serve -> wake lifecycle on Docker. Also
   # smoke-tests the image (agent CLIs + default template on PATH), so a
   # change that drops OpenCode or the react-standard template fails here.
   e2e:
-    needs: go-build
+    needs: [go-build, image-clients]
     timeout-minutes: 1
     runs-on: ubuntu-latest
     steps:
@@ -74,8 +146,17 @@ jobs:
           path: ${{ runner.temp }}/sandboxd-bin
       - run: chmod +x "$RUNNER_TEMP/sandboxd-bin/sandboxd"
 
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: build base image
-        run: docker build -f image/Dockerfile -t sandboxed-base:ci .
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: image/Dockerfile
+          tags: sandboxed-base:ci
+          load: true
+          cache-from: |
+            type=gha,scope=sandboxd-runtimed-builder
+            type=gha,scope=sandboxd-runtime-clients
 
       - name: e2e
         env:
