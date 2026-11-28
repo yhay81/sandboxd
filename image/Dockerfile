@@ -58,7 +58,7 @@ COPY control-plane/ ./control-plane/
 RUN cd control-plane && CGO_ENABLED=0 go build -trimpath -o /runtimed ./cmd/runtimed
 
 # --- Stage 2: the sandbox base image ---------------------------------
-FROM debian:stable-slim
+FROM debian:stable-slim AS runtime-toolchain
 
 ARG NODE_VERSION=22.x
 # pnpm 10.x: supports catalog-only `pnpm-workspace.yaml` (no `packages:` key) used by
@@ -112,11 +112,15 @@ RUN curl -fsSL https://bun.sh/install | bash -s "bun-v${BUN_VERSION}" \
  && mv /root/.bun/bin/bun /usr/local/bin/bun \
  && rm -rf /root/.bun
 
+FROM runtime-toolchain AS runtime-clients
+
 # OpenCode (npm global) + Claude Code (official native installer) + Codex CLI.
 RUN npm install -g opencode-ai @openai/codex@0.142.5 \
  && curl -fsSL https://claude.ai/install.sh | bash \
  && cp /root/.local/bin/claude /usr/local/bin/claude \
  && chmod 755 /usr/local/bin/claude
+
+FROM runtime-clients AS runtime
 
 # Registry-proxy config + shell env file. /etc/npmrc and /usr/etc/npmrc
 # both ship the same content; /usr/etc/npmrc is the path Node 20's npm
