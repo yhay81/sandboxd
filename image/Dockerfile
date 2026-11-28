@@ -118,17 +118,14 @@ RUN curl -fsSL https://bun.sh/install | bash -s "bun-v${BUN_VERSION}" \
  && mv /root/.bun/bin/bun /usr/local/bin/bun \
  && rm -rf /root/.bun
 
-FROM runtime-toolchain AS runtime-npm-clients
+FROM runtime-toolchain AS runtime
+
+# OpenCode (npm global) + Claude Code (official native installer) + Codex CLI.
 RUN npm install -g opencode-ai @openai/codex@0.142.5 \
- && npm cache clean --force
-
-FROM runtime-npm-clients AS runtime-clients
-# Move the installed native executable out of root's private version directory.
-RUN curl -fsSL https://claude.ai/install.sh | bash \
- && mv "$(readlink -f /root/.local/bin/claude)" /usr/local/bin/claude \
+ && npm cache clean --force \
+ && curl -fsSL https://claude.ai/install.sh | bash \
+ && cp /root/.local/bin/claude /usr/local/bin/claude \
  && chmod 755 /usr/local/bin/claude
-
-FROM runtime-clients AS runtime
 
 # Registry-proxy config + shell env file. /etc/npmrc and /usr/etc/npmrc
 # both ship the same content; /usr/etc/npmrc is the path Node 20's npm

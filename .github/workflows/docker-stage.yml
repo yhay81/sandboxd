@@ -26,6 +26,5 @@ jobs:
           cache-from: |
             type=gha,scope=sandboxd-runtime-os
             type=gha,scope=sandboxd-runtime-toolchain
-            type=gha,scope=sandboxd-runtime-npm-clients
             type=gha,scope=sandboxd-${{ inputs.target }}
           cache-to: type=gha,mode=min,scope=sandboxd-${{ inputs.target }},compression=zstd,compression-level=1

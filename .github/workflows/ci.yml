@@ -108,24 +108,12 @@ jobs:
     with:
       target: runtime-toolchain
 
-  image-npm-clients:
-    needs: image-toolchain
-    uses: ./.github/workflows/docker-stage.yml
-    with:
-      target: runtime-npm-clients
-
-  image-clients:
-    needs: image-npm-clients
-    uses: ./.github/workflows/docker-stage.yml
-    with:
-      target: runtime-clients
-
   # End-to-end: build the base image + sandboxd and drive the real
   # create -> seed -> install -> serve -> wake lifecycle on Docker. Also
   # smoke-tests the image (agent CLIs + default template on PATH), so a
   # change that drops OpenCode or the react-standard template fails here.
   e2e:
-    needs: [go-build, image-clients]
+    needs: [go-build, image-toolchain]
     timeout-minutes: 1
     runs-on: ubuntu-latest
     steps:
@@ -144,10 +132,9 @@ jobs:
           context: .
           file: image/Dockerfile
           tags: sandboxed-base:ci
-          load: true
           cache-from: |
             type=gha,scope=sandboxd-runtimed-artifact
-            type=gha,scope=sandboxd-runtime-clients
+            type=gha,scope=sandboxd-runtime-toolchain
 
       - name: e2e
         env:
